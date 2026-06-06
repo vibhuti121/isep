@@ -1,0 +1,61 @@
+name: CI
+
+# Issue #8: gate every PR + push to main on a clean build.
+# Generated protobuf stubs (spec/gen/**/*.pb.go) are gitignored, so CI must
+# regenerate them with `make proto` before building.
+#
+# Scope is intentionally just build + vet (+ test when tests exist).
+# Proto lint / breaking-change detection via buf is a separate concern → issue #7.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Cancel an in-flight run when new commits land on the same ref.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build + vet
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod # exact version from go.mod (1.26.x)
+          cache: true # caches the Go module + build cache
+
+      - name: Install protoc (compiler)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+          protoc --version
+
+      - name: Install protoc-gen-go plugins
+        run: |
+          make tools
+          # `go install` drops binaries in GOPATH/bin — put it on PATH for `make proto`.
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Generate protobuf stubs
+        run: make proto
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        # No *_test.go files yet — this is a no-op (prints "[no test files]", exits 0)
+        # and is ready for the conformance kit (M2). buf lint/breaking → issue #7.
+        run: go test ./...

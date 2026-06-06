@@ -1,5 +1,7 @@
 # ISEP — Intelligent Storage Engine Proxy
 
+[![CI](https://github.com/vibhuti121/isep/actions/workflows/ci.yml/badge.svg)](https://github.com/vibhuti121/isep/actions/workflows/ci.yml)
+
 > A universal database connector. Client applications send raw, unformatted data; ISEP
 > autonomously deduces the structural type, routes it to the optimal underlying storage
 > engine, and binds fragments of a single record across engines transparently.
