@@ -1,0 +1,185 @@
+// ISEP contract — shared types.
+//
+// Source of truth for all design rationale: docs/design/0001-contract-design.md
+// (ADR 0001 — Decisions 1–3, accepted 2026-06-06).
+//
+// Versioning posture: package isep.v1. New features ship as optional fields or new
+// enum values (backward-compatible). Breaking changes go to a new package, isep.v2.
+// Field numbers are stable; gaps are intentional, reserved for forward growth.
+
+syntax = "proto3";
+
+package isep.v1;
+
+import "google/protobuf/struct.proto";
+
+option go_package = "github.com/vibhuti121/isep/spec/gen/isepv1;isepv1";
+
+// -----------------------------------------------------------------------------
+// Request envelope
+// -----------------------------------------------------------------------------
+
+// RequestHeader carries cross-cutting context shared by every RPC (Decision 2:
+// shared fields factored out instead of repeated per request). Embed it as
+// field 1 in each request message.
+message RequestHeader {
+  string request_id = 1;              // client-supplied idempotency / trace id
+  string tenant = 2;                  // logical tenant / namespace
+  string auth_token = 3;              // bearer credential; transport may also carry it
+  map<string, string> attributes = 4; // free-form routing / trace metadata
+  // 5..15 reserved for future cross-cutting fields (deadline hints, consistency, etc.)
+}
+
+// -----------------------------------------------------------------------------
+// Status / errors
+// -----------------------------------------------------------------------------
+
+// Status is the neutral result envelope returned on responses. Code mirrors the
+// common gRPC status families so adapters can map driver errors uniformly.
+message Status {
+  enum Code {
+    CODE_UNSPECIFIED   = 0;
+    OK                 = 1;
+    NOT_FOUND          = 2;
+    INVALID_ARGUMENT   = 3;
+    ALREADY_EXISTS      = 4;
+    UNAVAILABLE        = 5;  // backing store / adapter unreachable
+    UNIMPLEMENTED      = 6;  // op or ExactType not supported by this adapter
+    FAILED_PRECONDITION = 7; // capability check failed before routing
+    INTERNAL           = 8;
+  }
+  Code code = 1;
+  string message = 2;       // human-readable detail
+  string adapter_id = 3;    // which adapter produced this, when applicable
+  // 4..15 reserved.
+}
+
+// -----------------------------------------------------------------------------
+// Decision 1 — Hybrid-1 fidelity escape hatch
+// -----------------------------------------------------------------------------
+
+// ExactType discriminates a fidelity-sensitive value carried in TypedField.
+// OPEN/CLOSED: new preserved types are added ONLY as new enum values here; the
+// TypedField message never changes. See ADR 0001 Appendix A for the full
+// taxonomy (the six families) and why `canonical` is a single text field rather
+// than a oneof of native slots.
+enum ExactType {
+  EXACT_TYPE_UNSPECIFIED = 0;  // unknown -> receiver should reject (see Capabilities)
+  INT64                  = 1;  // Family 1 & 6: integers, and the int-vs-float distinction
+  UINT64                 = 2;
+  BIGINT                 = 3;  // arbitrary-precision integer
+  DECIMAL                = 4;  // Family 2: exact decimal / money
+  FLOAT_SPECIAL          = 5;  // Family 3: "NaN" | "Infinity" | "-Infinity"
+  BYTES                  = 6;  // Family 4: binary; canonical = base64
+  TIMESTAMP              = 7;  // Family 5: RFC3339 with offset
+  DATE                   = 8;  // Family 5: calendar date, no time
+  DURATION               = 9;  // Family 5: ISO-8601 / seconds.nanos duration
+  UUID                   = 10; // canonical hex form; stored as bytes downstream
+  // 11+ reserved for future types (GEO_POINT, INTERVAL, FIXED_POINT, ...).
+}
+
+// TypedField pins one fidelity-critical path in a payload to a lossless text
+// representation. `path` addresses into the accompanying google.protobuf.Struct.
+// `canonical` is ALWAYS text — the universal lossless form (e.g. a decimal
+// string for DECIMAL, base64 for BYTES, RFC3339 for TIMESTAMP). A single
+// centralized decode(TypedField) parses it per `type`; the conformance suite
+// exercises each type's round-trip.
+message TypedField {
+  string path = 1;        // dotted/indexed path, e.g. "user.balance" or "events[3].ts"
+  ExactType type = 2;     // discriminator
+  string canonical = 3;   // lossless text form
+  // 4..8 reserved.
+}
+
+// -----------------------------------------------------------------------------
+// Record — a logical record as it crosses the contract
+// -----------------------------------------------------------------------------
+
+// Record is the unit returned by Fetch/Search and (post-routing) handed to
+// adapters. `data` is the walkable JSON tree; `exact` overrides the
+// fidelity-critical paths within it (Decision 1).
+message Record {
+  string guid = 1;                    // ISEP-generated record id binding fragments
+  string collection = 2;
+  google.protobuf.Struct data = 3;    // free-form payload (router-walkable)
+  repeated TypedField exact = 4;      // fidelity overrides for paths in `data`
+  // 5..15 reserved.
+}
+
+// SearchHit wraps a Record with a relevance score. Shared by the client Search
+// stream and the adapter Search stream (defined here so both services can use
+// it without a cross-import).
+message SearchHit {
+  Record record = 1;
+  double score = 2;   // similarity / relevance; meaning is paradigm-specific
+  // 3..8 reserved.
+}
+
+// -----------------------------------------------------------------------------
+// Decision 3 — dialect-free query as a recursive predicate tree
+// -----------------------------------------------------------------------------
+
+// Predicate is a recursive tree: a leaf Comparison, or a BoolGroup branch.
+// Adapters tree-walk it into their native dialect. The FULL shape is reserved
+// now so new operators are backward-compatible additions; the v1 slice
+// IMPLEMENTS only EQ + AND (plus fetch-by-GUID, which bypasses the tree).
+message Predicate {
+  oneof node {
+    Comparison comparison = 1;  // leaf
+    BoolGroup  group      = 2;  // branch
+  }
+}
+
+message Comparison {
+  // Op enumerates comparison operators. v1-IMPLEMENTED: EQ. The rest are
+  // RESERVED-FOR-LATER (shape locked now; lit up when an adapter needs them).
+  enum Op {
+    EQ       = 0;  // v1-implemented
+    NEQ      = 1;  // reserved
+    GT       = 2;  // reserved
+    GTE      = 3;  // reserved
+    LT       = 4;  // reserved
+    LTE      = 5;  // reserved
+    IN       = 6;  // reserved
+    CONTAINS = 7;  // reserved
+  }
+  string field = 1;
+  Op op = 2;
+
+  // The compared value. Default path is the JSON model (google.protobuf.Value).
+  // When the value exceeds the JSON number model (big int, decimal, etc.), set
+  // `exact` instead — it takes precedence over `value`. This mirrors Decision 1
+  // so query values carry the same fidelity guarantee as stored data.
+  google.protobuf.Value value = 3;  // JSON-model value
+  TypedField exact = 4;             // optional fidelity override; wins over `value` when set
+}
+
+message BoolGroup {
+  // Logic combines child predicates. v1-IMPLEMENTED: AND. OR/NOT reserved.
+  enum Logic {
+    AND = 0;  // v1-implemented
+    OR  = 1;  // reserved
+    NOT = 2;  // reserved (unary: applies to children[0])
+  }
+  Logic logic = 1;
+  repeated Predicate children = 2;
+}
+
+// -----------------------------------------------------------------------------
+// Capability negotiation
+// -----------------------------------------------------------------------------
+
+// Capabilities is what an adapter advertises so the core can check support
+// BEFORE routing — unsupported ops degrade/error cleanly instead of crashing
+// deep in a driver. `supported_exact_types` lets an adapter built against an
+// older ExactType enum reject a newer type explicitly rather than silently
+// mishandling it (forward-compatible rejection).
+message Capabilities {
+  bool supports_search       = 1;
+  bool supports_vector       = 2;
+  bool supports_transactions = 3;
+  repeated Comparison.Op supported_ops = 4;          // which predicate ops it can translate
+  repeated BoolGroup.Logic supported_logic = 5;      // which boolean combinators it can translate
+  repeated ExactType supported_exact_types = 6;      // which fidelity types it can persist losslessly
+  // 7..15 reserved.
+}

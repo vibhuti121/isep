@@ -28,3 +28,6 @@ build/
 # Local config / secrets
 .env
 *.local
+
+# Local Claude Code session config
+.claude/

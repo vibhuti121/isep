@@ -1,0 +1,123 @@
+// ISEP contract — DOWNSTREAM interface: core <-> database plugin.
+//
+// This is the polyglot plugin boundary. Each database is an out-of-process
+// adapter that wraps the engine's native driver and speaks this service.
+// Plugins may be written in any language. Handshake: HashiCorp go-plugin style
+// (core launches the process; the adapter binds a gRPC port and prints its
+// address + handshake token on stdout; core connects).
+//
+// Adapters receive data POST-routing: the core has already classified the
+// payload, generated the GUID, and split out the fragment destined for THIS
+// adapter. So adapter requests carry the GUID rather than generating it.
+//
+// Source of truth: docs/design/0001-contract-design.md (ADR 0001).
+
+syntax = "proto3";
+
+package isep.v1;
+
+import "google/protobuf/struct.proto";
+import "common.proto";
+
+option go_package = "github.com/vibhuti121/isep/spec/gen/isepv1;isepv1";
+
+service Adapter {
+  // Lifecycle / negotiation.
+  rpc Connect      (ConnectRequest)      returns (ConnectResponse);
+  rpc Health       (HealthRequest)       returns (HealthResponse);
+  rpc Capabilities (CapabilitiesRequest) returns (CapabilitiesResponse);
+
+  // Data plane (mirrors the client intents, post-routing).
+  rpc Store  (AdapterStoreRequest)  returns (AdapterStoreResponse);
+  rpc Fetch  (AdapterFetchRequest)  returns (AdapterFetchResponse);
+  rpc Search (AdapterSearchRequest) returns (stream SearchHit);   // SearchHit defined in common.proto
+  rpc Delete (AdapterDeleteRequest) returns (AdapterDeleteResponse);
+}
+
+// -----------------------------------------------------------------------------
+// Lifecycle / negotiation
+// -----------------------------------------------------------------------------
+
+message ConnectRequest {
+  map<string, string> config = 1;    // DSN, credentials, pool sizing, etc. (opaque to core)
+  // 2..15 reserved.
+}
+
+message ConnectResponse {
+  Status status = 1;
+  string adapter_id = 2;             // stable id the core uses in logs / Status.adapter_id
+  Capabilities capabilities = 3;     // advertised up-front; also queryable via Capabilities()
+  // 4..8 reserved.
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  bool healthy = 1;
+  string detail = 2;
+  // 3..8 reserved.
+}
+
+message CapabilitiesRequest {}
+
+message CapabilitiesResponse {
+  Capabilities capabilities = 1;
+  // 2..8 reserved.
+}
+
+// -----------------------------------------------------------------------------
+// Data plane
+// -----------------------------------------------------------------------------
+
+message AdapterStoreRequest {
+  string guid = 1;                   // core-generated; binds this fragment to the logical record
+  string collection = 2;
+  google.protobuf.Struct data = 3;   // the fragment routed to this adapter
+  repeated TypedField exact = 4;     // fidelity overrides for paths in `data`
+  // 5..15 reserved.
+}
+
+message AdapterStoreResponse {
+  Status status = 1;
+  // 2..8 reserved.
+}
+
+message AdapterFetchRequest {
+  string collection = 1;
+  oneof selector {
+    string guid = 2;                 // v1: fetch fragment by GUID
+    Predicate where = 3;             // v1: EQ + AND
+  }
+  uint32 limit = 4;
+  // 5..15 reserved.
+}
+
+message AdapterFetchResponse {
+  repeated Record records = 1;       // fragment(s) this adapter holds; core reassembles
+  Status status = 2;
+  // 3..8 reserved.
+}
+
+message AdapterSearchRequest {
+  string collection = 1;
+  Predicate where = 2;               // EQ + AND in v1
+  uint32 top_k = 3;
+  repeated float vector = 4;         // reserved for vector adapters (M4)
+  string vector_field = 5;
+  // 6..15 reserved.
+}
+
+message AdapterDeleteRequest {
+  string collection = 1;
+  oneof selector {
+    string guid = 2;
+    Predicate where = 3;
+  }
+  // 4..15 reserved.
+}
+
+message AdapterDeleteResponse {
+  uint64 deleted_count = 1;
+  Status status = 2;
+  // 3..8 reserved.
+}

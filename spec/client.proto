@@ -1,0 +1,112 @@
+// ISEP contract — UPSTREAM interface: application SDK <-> core.
+//
+// This is the unified interface. Clients send generic data + intent; they NEVER
+// send SQL and NEVER name a database. Intent is expressed as separate RPC
+// methods (Decision 2), not an action enum.
+//
+// Source of truth: docs/design/0001-contract-design.md (ADR 0001).
+
+syntax = "proto3";
+
+package isep.v1;
+
+import "google/protobuf/struct.proto";
+import "common.proto";
+
+option go_package = "github.com/vibhuti121/isep/spec/gen/isepv1;isepv1";
+
+// Isep is the client-facing service. SDKs in any language generate a thin
+// client.store()/.fetch()/.search()/.delete() surface from these methods.
+service Isep {
+  // Store a payload. The core classifies + (for hybrid payloads) shreds it
+  // across engines bound by a generated GUID. Unary ack.
+  rpc Store  (StoreRequest)  returns (StoreResponse);
+
+  // Fetch by GUID (v1) or by predicate. Unary; returns the reassembled
+  // logical record(s).
+  rpc Fetch  (FetchRequest)  returns (FetchResponse);
+
+  // Search by predicate / similarity. SERVER-STREAMING: hits stream back as
+  // they are gathered (Decision 2 — the reason Store and Search are distinct).
+  rpc Search (SearchRequest) returns (stream SearchHit);
+
+  // Delete by GUID (v1) or by predicate. Unary.
+  rpc Delete (DeleteRequest) returns (DeleteResponse);
+}
+
+// -----------------------------------------------------------------------------
+// Store
+// -----------------------------------------------------------------------------
+
+message StoreRequest {
+  RequestHeader header = 1;
+  string collection = 2;
+  google.protobuf.Struct data = 3;   // arbitrary payload — the router walks this to classify
+  repeated TypedField exact = 4;     // Decision 1: fidelity overrides for paths in `data`
+  // 5..15 reserved.
+}
+
+message StoreResponse {
+  string guid = 1;                   // generated id binding all fragments of this record
+  Status status = 2;
+  // 3..8 reserved.
+}
+
+// -----------------------------------------------------------------------------
+// Fetch
+// -----------------------------------------------------------------------------
+
+message FetchRequest {
+  RequestHeader header = 1;
+  string collection = 2;
+  // Selector: by GUID (v1 slice) or by predicate (predicate uses EQ+AND in v1).
+  oneof selector {
+    string guid = 3;
+    Predicate where = 4;
+  }
+  uint32 limit = 5;                  // 0 = adapter/core default
+  // 6..15 reserved.
+}
+
+message FetchResponse {
+  repeated Record records = 1;       // reassembled logical records
+  Status status = 2;
+  // 3..8 reserved.
+}
+
+// -----------------------------------------------------------------------------
+// Search (server-streaming)
+// -----------------------------------------------------------------------------
+
+message SearchRequest {
+  RequestHeader header = 1;
+  string collection = 2;
+  Predicate where = 3;               // metadata filter (EQ+AND in v1)
+  uint32 top_k = 4;                  // max hits; 0 = adapter default
+  // Vector / similarity query payload (reserved for M4 vector work):
+  repeated float vector = 5;         // query embedding, when searching a vector paradigm
+  string vector_field = 6;           // which field the embedding targets
+  // 7..15 reserved.
+}
+
+// SearchHit is defined in common.proto (shared with the adapter Search stream).
+
+// -----------------------------------------------------------------------------
+// Delete
+// -----------------------------------------------------------------------------
+
+message DeleteRequest {
+  RequestHeader header = 1;
+  string collection = 2;
+  oneof selector {
+    string guid = 3;
+    Predicate where = 4;
+  }
+  // 5..15 reserved.
+}
+
+message DeleteResponse {
+  uint64 deleted_count = 1;
+  Status status = 2;
+  // 3..8 reserved.
+}
