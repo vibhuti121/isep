@@ -1,8 +1,9 @@
-# Postgres for the ISEP walking-skeleton. The postgres adapter connects with the
-# DSN in the Makefile / ISEP_PG_DSN env (postgres://isep:isep@localhost:5432/isep).
+# Databases for ISEP. The postgres adapter connects with ISEP_PG_DSN
+# (postgres://isep:isep@localhost:5432/isep); the mongo adapter with
+# ISEP_MONGO_URI (mongodb://localhost:27017/isep).
 #
-#   make run-pg     # start this in the background
-#   docker compose down -v   # stop and wipe the volume
+#   make run-db              # start both in the background, wait healthy
+#   docker compose down -v   # stop and wipe the volumes
 services:
   postgres:
     image: postgres:16
@@ -21,5 +22,19 @@ services:
       timeout: 3s
       retries: 10
 
+  mongo:
+    image: mongo:7
+    container_name: isep-mongo
+    ports:
+      - "27017:27017"
+    volumes:
+      - isep_mongodata:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
 volumes:
   isep_pgdata:
+  isep_mongodata:
