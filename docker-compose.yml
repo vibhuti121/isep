@@ -1,0 +1,25 @@
+# Postgres for the ISEP walking-skeleton. The postgres adapter connects with the
+# DSN in the Makefile / ISEP_PG_DSN env (postgres://isep:isep@localhost:5432/isep).
+#
+#   make run-pg     # start this in the background
+#   docker compose down -v   # stop and wipe the volume
+services:
+  postgres:
+    image: postgres:16
+    container_name: isep-postgres
+    environment:
+      POSTGRES_USER: isep
+      POSTGRES_PASSWORD: isep
+      POSTGRES_DB: isep
+    ports:
+      - "5432:5432"
+    volumes:
+      - isep_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U isep -d isep"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  isep_pgdata:
