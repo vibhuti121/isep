@@ -55,6 +55,53 @@ logical record.
 
 ---
 
+## Running it today (M2: real routing, two engines)
+
+As of M2 the router is **real**, not a stub. Two engines are live (Postgres +
+MongoDB) and the core decides where each payload goes by inspecting its
+structure, then remembers the decision so reads and writes always agree.
+
+**Classification rule (this slice — 2 engines):**
+
+| Top-level payload shape | Paradigm | Engine |
+|---|---|---|
+| Every value is a scalar (string/number/bool/null) | relational | PostgreSQL |
+| Any value is a nested object or an array | document | MongoDB |
+
+The decision keys off each value's JSON *type*, not its contents: `{}` and `[]`
+values still count as object/array (→ document); a `null` is a scalar (→
+relational); a string that merely *contains* JSON stays relational (we don't
+parse strings). Vector and time-series detection arrive in M4.
+
+**Routing is sticky (registry):** the first write to a collection decides its
+engine and that binding is persisted in an `isep_routing` table. Every later
+write and every fetch consults it, so a collection always lives in exactly one
+engine. (This table is the seed of the M3 shred map.)
+
+**Client override:** set `attributes["paradigm"]` to `"relational"` or
+`"document"` in the request header to force the engine; the classifier only runs
+when no valid hint is present.
+
+```bash
+make run-db      # 1. start Postgres + MongoDB (Docker)
+make build       # 2. compile core + both adapters + smoke client
+make run-core    # 3. start the engine (it spawns BOTH adapters itself)
+make demo        # 4. run the smoke client → flat→Postgres, nested→Mongo, PASS
+make qa          # build + vet + test (classifier unit tests)
+```
+
+**Environment variables** (all have sane defaults):
+
+| Var | Default | Purpose |
+|---|---|---|
+| `ISEP_CORE_ADDR` | `:50051` | address the core serves on |
+| `ISEP_PG_DSN` | `postgres://isep:isep@localhost:5432/isep?sslmode=disable` | Postgres connection |
+| `ISEP_MONGO_URI` | `mongodb://localhost:27017/isep` | MongoDB connection |
+| `ISEP_PG_ADAPTER` | `bin/isep-adapter-postgres` | relational adapter binary the core spawns |
+| `ISEP_MONGO_ADAPTER` | `bin/isep-adapter-mongo` | document adapter binary the core spawns |
+
+---
+
 ## Architectural pillars
 
 1. **Unified interface (upstream):** one protocol, no SQL, no dialects — intent + data only.
@@ -86,7 +133,8 @@ isep/
 ├── spec/          # protobuf contracts — the constitution everyone builds against
 ├── core/          # Go engine: classify → route → shred → reassemble + plugin host
 ├── adapters/      # downstream database plugins (out-of-process)
-│   └── postgres/  # first reference adapter
+│   ├── postgres/  # relational reference adapter
+│   └── mongo/     # document adapter
 ├── sdks/          # upstream client libraries
 │   └── python/    # first client SDK
 ├── conformance/   # portable certification suite every adapter must pass
